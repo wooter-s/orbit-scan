@@ -1,0 +1,50 @@
+name: orbit-scan-build
+
+# 在 macOS 上验证：ScanCore 单元测试、iOS 不签名编译、Mac 重建工具编译。
+# 只编译不运行，相机、LiDAR 和 Object Capture 重建仍需真机验证。
+# 本地可以用 Tools/check.sh 跑同样的检查。
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and test (macOS)
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+      - name: ScanCore unit tests
+        run: swift test
+      - name: Build iOS app (unsigned)
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          xcodebuild -project OrbitScan.xcodeproj -scheme OrbitScan -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO COMPILER_INDEX_STORE_ENABLE=NO \
+            build > "$RUNNER_TEMP/ios-build.log" 2>&1 || {
+              grep -E "error:" "$RUNNER_TEMP/ios-build.log" | sort -u
+              tail -40 "$RUNNER_TEMP/ios-build.log"
+              exit 1
+            }
+          grep -E "warning:" "$RUNNER_TEMP/ios-build.log" | sort -u | head -60 || true
+          app="$RUNNER_TEMP/build/Build/Products/Release-iphoneos/OrbitScan.app"
+          test -x "$app/OrbitScan"
+          plutil -extract NSCameraUsageDescription raw "$app/Info.plist"
+      - name: Build Mac reconstruct tool
+        if: success() || failure()
+        run: swift build -c release --package-path Tools/MacReconstruct
